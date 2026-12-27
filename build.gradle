@@ -1,0 +1,39 @@
+plugins {
+  id 'java-library'
+}
+
+group = 'io.viki'
+version = '0.1.0'
+
+repositories {
+  mavenCentral()
+}
+
+dependencies {
+  compileOnly 'org.jspecify:jspecify:1.0.0'
+}
+
+java {
+  sourceCompatibility = JavaVersion.VERSION_17
+  targetCompatibility = JavaVersion.VERSION_17
+  withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+  options.encoding = 'UTF-8'
+  options.release = 17
+}
+
+tasks.register('jsonmChecks', JavaExec) {
+  dependsOn testClasses
+  classpath = sourceSets.test.runtimeClasspath
+  mainClass = 'io.viki.jsonm.JsonmChecks'
+  enableAssertions = true
+}
+
+
+// The suite uses Java assertions and runs without a third-party test engine.
+test {
+  dependsOn jsonmChecks
+  failOnNoDiscoveredTests = false
+}
