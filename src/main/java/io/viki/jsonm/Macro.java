@@ -5,13 +5,10 @@ import java.util.Map;
 
 /** Callable confined to one expansion. A reference retains its defining scope. */
 record Macro(int arity, Call call) {
-  @FunctionalInterface
-  interface Call {
-    Object invoke(List<Object> args, Map<String, Object> named);
-  }
-
   static Macro of(Object value) {
-    if (value instanceof Macro macro) return macro;
+    if (value instanceof Macro macro) {
+      return macro;
+    }
     throw new IllegalArgumentException("Expected a macro reference or anonymous @define");
   }
 
@@ -26,5 +23,10 @@ record Macro(int arity, Call call) {
       case 2 -> apply(key, value);
       default -> throw new IllegalArgumentException("Expected a macro taking (), (value) or (key, value)");
     };
+  }
+
+  @FunctionalInterface
+  interface Call {
+    Object invoke(List<Object> args, Map<String, Object> named);
   }
 }

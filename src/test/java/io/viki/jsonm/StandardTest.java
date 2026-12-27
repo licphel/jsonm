@@ -76,6 +76,22 @@ class StandardTest {
         @sum([1,2]) => 3
         @average([1,2]) => 1.5
         @reject([1,2],@define(v) $v>1) => [1]
+        @update({a:[1,2]},['a',1],@define(n) $n*3) => {a:[1,6]}
+        @rename({a:1,b:2},'a','x') => {x:1,b:2}
+        @partition([1,2,3],@define(v) $v>1) => [[2,3],[1]]
+        @partition({a:1,b:2},@define(k,v) $k=='a') => [{a:1},{b:2}]
+        @chunk([1,2,3],2) => [[1,2],[3]]
+        @product([1,2],['a','b']) => [[1,'a'],[1,'b'],[2,'a'],[2,'b']]
+        @product([0],[1],[2,3]) => [[0,1,2],[0,1,3]]
+        @product([1],[]) => []
+        @zipWith([1,2],[3],@define(a,b) $a+$b) => [4]
+        @count([1,2,3],@define(i,v) $i<2) => 2
+        @uniqueBy([{id:2,n:1},{id:2,n:2}],@define(v) $v.id) => [{id:2,n:1}]
+        @startsWith('ironSword','iron') => true
+        @endsWith('ironSword','Sword') => true
+        @substring('a🌱b',1,2) => '🌱'
+        @padStart(5,3,'0') => '005'
+        @padStart('🌱',2,'*') => '*🌱'
         @type(null) => 'null'
         @assert(true,'failed') => true
         @repeat('hi',2) => 'hihi'
@@ -98,7 +114,9 @@ class StandardTest {
   }
 
   @Test void invalidArguments() {
-    for (String invalid : new String[]{"@assert(false,'failed')", "@repeat(-1,0)", "@repeat(2.5,1)",
+    for (String invalid : new String[]{"@chunk([1],0)", "@product([1])", "@substring('a',1,2)",
+        "@rename({a:1,b:2},'a','b')", "@padStart('x',3,'')", "@update({},'x',@identity)",
+        "@assert(false,'failed')", "@repeat(-1,0)", "@repeat(2.5,1)",
         "@indexBy(['a','a'],@identity)", "@range(1,2,0)", "@object([['a',1],['a',2]])"}) {
       assertThrows(IllegalArgumentException.class, () -> run(invalid), invalid);
     }

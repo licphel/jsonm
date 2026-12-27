@@ -216,8 +216,8 @@ class SyntaxTest {
     assertEquals(List.of(2),run("@filter([1,2],value>1)"));
   }
 
-  @Test void legacyChoiceAndExpr() {
-    assertEquals(3,run("@choice(true,@expr(1+2),@missing)"));
+  @Test void directConditional() {
+    assertEquals(3,run("true ? 1+2 : @missing"));
   }
 
   @Test void includeAndPrivateHelper() {
@@ -279,5 +279,11 @@ class SyntaxTest {
     reject("@define f &@upper @f('a')");
     reject("[*@range(2)]");
     reject("{**{a:1}}");
+  }
+
+  @Test void formerBuiltinNamesAreOrdinaryMacros() {
+    reject("@choice(true,1,0)");
+    reject("@expr(1+2)");
+    assertEquals(6, run("@define choice(x) $x*2 @define expr(x) $x+1 @choice(@expr(2))"));
   }
 }

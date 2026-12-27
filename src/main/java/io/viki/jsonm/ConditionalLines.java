@@ -1,43 +1,56 @@
 package io.viki.jsonm;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.regex.Pattern;
-import org.jspecify.annotations.Nullable;
 
-/** Immutable directive plan. Each expansion selects its own lines before parsing the body. */
+/**
+ * Indexes line directives once per compilation. No source text is retained by the resulting nodes.
+ */
 final class ConditionalLines {
   private static final Pattern START = Pattern.compile("(?m)^\\h*@(if|elif|else|endif)(?![\\w:/.-])");
   private static final Pattern END = Pattern.compile("\\h*(?://.*)?");
   private static final Pattern COMMENTS = Pattern.compile(
       "\"(?:[^\"\\\\\\r\\n]|\\\\.)*+\"|'(?:[^'\\\\\\r\\n]|\\\\.)*+'|//[^\\r\\n]*|/\\*(?s:.*?)\\*/");
 
-  private final String text;
-  private final List<Directive> directives;
-
-  private ConditionalLines(String text, List<Directive> directives) {
-    this.text = text;
-    this.directives = List.copyOf(directives);
+  private ConditionalLines() {
   }
 
-  static @Nullable ConditionalLines compile(String text) {
+  /**
+   * Validates line directives and indexes their branch relationships for the parser.
+   *
+   * @param text the complete source document
+   * @return directives keyed by their source offsets, or an empty map when none are present
+   * @throws IllegalArgumentException if directives are malformed or unbalanced
+   */
+  static Map<Integer, Directive> compile(String text) {
     var start = START.matcher(text);
-    if (!start.find()) return null;
+    if (!start.find()) {
+      return Map.of();
+    }
     var comments = COMMENTS.matcher(text);
     boolean hasComment = comments.find();
-    var directives = new ArrayList<Directive>();
+    var directives = new HashMap<Integer, Directive>();
     var nesting = new ArrayDeque<Directive>();
     int line = 1;
     int cursor = 0;
     do {
-      while (hasComment && comments.end() <= start.start()) hasComment = comments.find();
-      if (hasComment && comments.start() <= start.start()) continue;
+      while (hasComment && comments.end() <= start.start()) {
+        hasComment = comments.find();
+      }
+      if (hasComment && comments.start() <= start.start()) {
+        continue;
+      }
       while (cursor < start.start()) {
-        if (text.charAt(cursor++) == '\n') line++;
+        if (text.charAt(cursor++) == '\n') {
+          line++;
+        }
       }
       int end = text.indexOf('\n', start.end());
-      if (end < 0) end = text.length();
+      if (end < 0) {
+        end = text.length();
+      }
       String kind = start.group(1);
       String tail = text.substring(start.end(), end).stripTrailing();
       EnvExpression condition = env -> true;
@@ -50,48 +63,34 @@ final class ConditionalLines {
       } else if (!END.matcher(tail).matches()) {
         throw error(line, "Unexpected text after @" + kind);
       }
-      var directive = new Directive(start.start(), end, line, kind, condition);
+      var directive = new Directive(text.indexOf('@', start.start()), end, line, kind, condition, -1);
       if (!kind.equals("if")) {
-        if (nesting.isEmpty()) throw error(line, "Unexpected @" + kind);
-        if (nesting.pop().kind.equals("else") && !kind.equals("endif")) {
+        if (nesting.isEmpty()) {
+          throw error(line, "Unexpected @" + kind);
+        }
+        var previous = nesting.pop();
+        if (previous.kind.equals("else") && !kind.equals("endif")) {
           throw error(line, "Unexpected @" + kind + " after @else");
         }
+        directives.put(previous.start, new Directive(previous.start, previous.end, previous.line,
+            previous.kind, previous.condition, directive.start));
       }
-      if (!kind.equals("endif")) nesting.push(directive);
-      directives.add(directive);
+      if (!kind.equals("endif")) {
+        nesting.push(directive);
+      } else {
+        directives.put(directive.start, directive);
+      }
     } while (start.find());
-    if (!nesting.isEmpty()) throw error(nesting.peek().line, "Missing @endif");
-    return directives.isEmpty() ? null : new ConditionalLines(text, directives);
+    if (!nesting.isEmpty()) {
+      throw error(nesting.peek().line, "Missing @endif");
+    }
+    return directives;
   }
 
   private static IllegalArgumentException error(int line, String message) {
     return new IllegalArgumentException(message + " at " + line + ":1");
   }
 
-  /** Mask excluded text so diagnostics retain original offsets and line numbers. */
-  String select(Jsonm.Scope scope) {
-    var environment = new EnvExpression.Context(scope);
-    var output = new StringBuilder(text);
-    var stack = new ArrayDeque<Branch>();
-    boolean active = true;
-    int cursor = 0;
-    for (var directive : directives) {
-      for (int i = active ? directive.start : cursor; i < directive.end; i++) {
-        if (text.charAt(i) != '\n') output.setCharAt(i, ' ');
-      }
-      cursor = directive.end;
-      if (directive.kind.equals("endif")) {
-        active = stack.pop().parent;
-      } else {
-        var previous = directive.kind.equals("if") ? new Branch(active, false) : stack.pop();
-        active = previous.parent && !previous.taken
-            && directive.condition.test(environment);
-        stack.push(new Branch(previous.parent, previous.taken || active));
-      }
-    }
-    return output.toString();
+  record Directive(int start, int end, int line, String kind, EnvExpression condition, int next) {
   }
-
-  private record Directive(int start, int end, int line, String kind, EnvExpression condition) {}
-  private record Branch(boolean parent, boolean taken) {}
 }

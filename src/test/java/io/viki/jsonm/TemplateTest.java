@@ -29,8 +29,8 @@ class TemplateTest {
 
   @Test void independentStaticFields() {
     var reads = new AtomicInteger();
-    var files = Map.of("main", Jsonm.compile("{dynamic:$x, fixed:@count}"),
-        "count", Jsonm.literal(reads, counter -> counter.incrementAndGet()));
+    var files = Map.of("main", Jsonm.compile("{dynamic:$x, fixed:@readCounter}"),
+        "readCounter", Jsonm.literal(reads, counter -> counter.incrementAndGet()));
     var template = new Jsonm(files::get).prepare("main", Map.of());
     for (int n = 0; n < 3; n++) {
       assertEquals(Map.of("fixed", 1, "dynamic", n), template.evaluate(Map.of("x", n)));
@@ -51,7 +51,7 @@ class TemplateTest {
   }
 
   @Test void guardedEnvironment() {
-    var template = prepare("@choice(defined(level), @expr(level + 3), 7)", Map.of());
+    var template = prepare("(defined(level) ? (level + 3) : 7)", Map.of());
     assertEquals(7, template.evaluate(Map.of()));
     assertEquals(5, template.evaluate(Map.of("level",2)));
   }
@@ -76,5 +76,74 @@ class TemplateTest {
     var template = prepare("{answer:$n}", Map.of());
     int n = template.decode(Map.of("n", 42), tree -> (int) ((Map<?,?>) tree).get("answer"));
     assertEquals(42,n);
+  }
+
+  @Test void conditionalFieldsReuseStaticSiblings() {
+    var reads = new AtomicInteger();
+    var sources = Map.of("main", Jsonm.compile("""
+        {
+          before: @readCounter,
+          @if $lit
+            texture: "lit",
+            @if $bright
+              frames: 4,
+            @else
+              frames: 2,
+            @endif
+          @elif $off
+            texture: "off",
+          @else
+            texture: @missing,
+          @endif
+          after: 1
+        }
+        """), "readCounter", Jsonm.literal(reads, counter -> counter.incrementAndGet()));
+    var template = new Jsonm(sources::get).prepare("main", Map.of());
+    assertEquals(Map.of("before", 1, "texture", "lit", "frames", 4, "after", 1),
+        template.evaluate(Map.of("lit", true, "bright", true)));
+    assertEquals(Map.of("before", 1, "texture", "off", "after", 1),
+        template.evaluate(Map.of("lit", false, "off", true)));
+    assertEquals(Map.of("before", 1, "texture", "lit", "frames", 2, "after", 1),
+        template.evaluate(Map.of("lit", true, "bright", false)));
+    assertEquals(1, reads.get());
+  }
+
+  @Test void conditionalEntriesAndArguments() {
+    var t = prepare("""
+        [0,
+          @if $extra
+            1, 2,
+          @endif
+          @max(3,
+            @if $extra
+              4
+            @else
+              0
+            @endif
+          )
+        ]
+        """, Map.of());
+    assertEquals(java.util.List.of(0,1,2,4), t.evaluate(Map.of("extra", true)));
+    assertEquals(java.util.List.of(0,3), t.evaluate(Map.of("extra", false)));
+  }
+
+  @Test void macroBranchUsesCallScope() {
+    var template = prepare("""
+        @define label(x)
+        @if $x
+          'on'
+        @else
+          'off'
+        @endif
+        [@label(true), @label(false)]
+        """, Map.of());
+    assertEquals(java.util.List.of("on","off"), template.evaluate(Map.of()));
+  }
+
+  @Test void inactiveInvalidBranchPreservesLineNumber() {
+    var t = prepare("@if $valid\n1\n@else\n{a:}\n@endif", Map.of());
+    assertEquals(1, t.evaluate(Map.of("valid", true)));
+    var error = assertThrows(IllegalArgumentException.class, () -> t.evaluate(Map.of("valid", false)));
+    assertTrue(error.getMessage().contains("4:"), error.getMessage());
   }
 }

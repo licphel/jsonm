@@ -13,15 +13,34 @@ public final class JsonmTemplate {
     this.evaluator = evaluator;
   }
 
+  /**
+   * Reports whether preparation resolved every input needed by the document.
+   *
+   * @return {@code true} when evaluation no longer needs runtime bindings
+   */
   public boolean isConstant() {
     return constant;
   }
 
-  /** Return an owned tree. Names bound during preparation take precedence. */
+  /**
+   * Evaluates the prepared document and returns a tree owned by this call. Names fixed during
+   * preparation take precedence over runtime bindings.
+   *
+   * @param environment values available to unresolved expressions
+   * @return the evaluated JSON-compatible value tree
+   */
   public Object evaluate(Map<String, ?> environment) {
     return evaluator.apply(environment);
   }
 
+  /**
+   * Evaluates the prepared document and converts its result to a host value.
+   *
+   * @param environment values available to unresolved expressions
+   * @param decoder     conversion from the evaluated JSON value to the requested host type
+   * @param <T>         the decoded host type
+   * @return the decoded host value
+   */
   public <T> T decode(Map<String, ?> environment, Decoder<T> decoder) {
     return decoder.decode(evaluate(environment));
   }

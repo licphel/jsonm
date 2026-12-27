@@ -17,7 +17,7 @@ class ReadmeTest {
     var examples = Pattern.compile(pattern, Pattern.DOTALL).matcher(readme).results()
         .map(match -> DynamicTest.dynamicTest(match.group(1).lines().findFirst().orElseThrow(),
             () -> assertEquals(SyntaxTest.run(match.group(2)), SyntaxTest.run(match.group(1))))).toList();
-    assertEquals(8, examples.size());
+    assertEquals(10, examples.size());
     return examples;
   }
 }

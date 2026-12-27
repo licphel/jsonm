@@ -52,6 +52,16 @@
 @define values @getValues
 @define fromEntries @buildObject
 @define sortBy @sortCollection
+@define rename @renameKey
+@define partition @partitionCollection
+@define chunk @chunkList
+@define product @cartesianProduct
+@define uniqueBy @distinctByKey
+@define startsWith @stringStartsWith
+@define endsWith @stringEndsWith
+@define substring @substringByCodePoint
+@define padStart @padStringStart
+
 @define identity(x) $x
 @define flatMap(values, mapper) @map($values, $mapper) | @flat()
 @define first(values) $values[0]
@@ -62,3 +72,6 @@
 @define sum(values) @fold($values, 0, @define(acc, v) $acc + $v)
 @define average(values) @sum($values) * 1.0 / @len($values)
 @define reject(values, predicate) @filter($values, @define(k, v) !@applyRow($predicate, $k, $v))
+@define update(root, path, transform) @put($root, $path, $transform(@get($root, $path)))
+@define zipWith(a, b, combine) @zip($a, $b) | @map(@define(pair) $combine($pair[0], $pair[1]))
+@define count(values, predicate) @filter($values, $predicate) | @len()

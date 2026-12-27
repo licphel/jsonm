@@ -40,21 +40,35 @@ final class Builtins {
   }
 
   private static int subscript(Object key) {
-    if (key instanceof Integer index && index >= 0) return index;
+    if (key instanceof Integer index && index >= 0) {
+      return index;
+    }
     throw new IllegalArgumentException("Expected nonnegative integer list index, got " + key);
   }
 
   private static @Nullable Object child(Object parent, Object step) {
-    if (parent instanceof List<?> list) return subscript(step) < list.size() ? list.get(subscript(step)) : null;
+    if (parent instanceof List<?> list) {
+      return subscript(step) < list.size() ? list.get(subscript(step)) : null;
+    }
     return object(parent).get(key(step));
   }
 
   static Object accessChild(Object parent, Object key) {
     Object result = child(parent, key);
-    if (result == null) throw new MissingValue("Missing key or index " + key);
+    if (result == null) {
+      throw new MissingValue("Missing key or index " + key);
+    }
     return result;
   }
 
+  /**
+   * Reads or writes a path while preserving the root value returned to the caller.
+   *
+   * @param name the built-in operation, either {@code get} or {@code put}
+   * @param args the operation arguments in source order
+   * @return the selected value or the root object after a write
+   * @throws IllegalArgumentException if the path or its container types are invalid
+   */
   private static Object access(String name, List<Object> args) {
     boolean write = name.equals("put");
     if (args.size() < 2 || args.size() > 3 || write && args.size() != 3) {
@@ -64,7 +78,9 @@ final class Builtins {
     Object root = args.get(0);
     Object path = args.get(1);
     int length = path instanceof List<?> steps ? steps.size() : 1;
-    if (length == 0) throw new IllegalArgumentException("Empty @" + name + " path");
+    if (length == 0) {
+      throw new IllegalArgumentException("Empty @" + name + " path");
+    }
     Object cursor = root;
     for (int i = 0; i < length; i++) {
       Object step = path instanceof List<?> steps ? Objects.requireNonNull(steps.get(i)) : path;
@@ -73,7 +89,9 @@ final class Builtins {
           Object replacement = args.get(2);
           if (cursor instanceof List<?> list) {
             int index = subscript(step);
-            if (index >= list.size()) throw new IllegalArgumentException("Index outside list: " + index);
+            if (index >= list.size()) {
+              throw new IllegalArgumentException("Index outside list: " + index);
+            }
             list(cursor).set(index, replacement);
           } else {
             object(cursor).put(key(step), replacement);
@@ -82,7 +100,9 @@ final class Builtins {
         }
         Object next = child(cursor, step);
         if (next == null) {
-          if (!write && args.size() == 3) return args.get(2);
+          if (!write && args.size() == 3) {
+            return args.get(2);
+          }
           if (!write || !(cursor instanceof Map<?, ?> parent)) {
             throw new IllegalArgumentException("Missing key or index " + step);
           }
@@ -98,13 +118,17 @@ final class Builtins {
   }
 
   private static String text(Object value) {
-    if (value instanceof String string) return string;
+    if (value instanceof String string) {
+      return string;
+    }
     throw new IllegalArgumentException("Expected a string, got " + value);
   }
 
   private static String changeCase(String name, Object input) {
     String value = text(input);
-    if (value.isEmpty()) return value;
+    if (value.isEmpty()) {
+      return value;
+    }
     int end = switch (name) {
       case "cap", "uncap" -> value.offsetByCodePoints(0, 1);
       default -> value.length();
@@ -117,15 +141,32 @@ final class Builtins {
     return changed + value.substring(end);
   }
 
-  /** Index a tag once per predicate evaluation scope, independent of candidate count. */
+  /**
+   * Creates a membership predicate for lists, object keys, and strings.
+   *
+   * @param source the collection or string being searched
+   * @return a predicate that tests whether a candidate belongs to the source
+   * @throws IllegalArgumentException if the source is not a supported collection or string
+   */
   static Predicate<Object> membership(Object source) {
-    if (source instanceof Map<?, ?> map) return item -> map.get(key(item)) != null;
-    if (source instanceof String string) return item -> string.contains(text(item));
+    if (source instanceof Map<?, ?> map) {
+      return item -> map.get(key(item)) != null;
+    }
+    if (source instanceof String string) {
+      return item -> string.contains(text(item));
+    }
     var members = new HashSet<Object>();
     list(source).forEach(members::add);
     return members::contains;
   }
 
+  /**
+   * Joins all text parts or concatenates all list parts, preserving their encounter order.
+   *
+   * @param args the values to combine
+   * @return the combined string or list
+   * @throws IllegalArgumentException if the arguments mix strings and lists or contain another type
+   */
   private static Object concat(List<Object> args) {
     Iterable<Object> parts = args.size() == 1 && args.get(0) instanceof List<?> ? list(args.get(0)) : args;
     var strings = new StringBuilder();
@@ -140,7 +181,9 @@ final class Builtins {
         texts = true;
         strings.append(text(part));
       }
-      if (lists && texts) throw new IllegalArgumentException("@concat cannot mix lists and strings");
+      if (lists && texts) {
+        throw new IllegalArgumentException("@concat cannot mix lists and strings");
+      }
     }
     return lists ? items : strings.toString();
   }
@@ -162,23 +205,35 @@ final class Builtins {
     }
     Object first = args.get(0);
     var rest = args.subList(1, args.size());
-    if (name.equals("get") || name.equals("put")) return access(name, args);
+    if (name.equals("get") || name.equals("put")) {
+      return access(name, args);
+    }
     var result = new LinkedHashMap<String, Object>();
     switch (name) {
       case "concat" -> {
         return concat(args);
       }
       case "upper", "lower", "cap", "uncap" -> {
-        if (args.size() != 1) throw new IllegalArgumentException("Expected one argument to @" + name);
-        if (!(first instanceof List<?> values)) return changeCase(name, first);
+        if (args.size() != 1) {
+          throw new IllegalArgumentException("Expected one argument to @" + name);
+        }
+        if (!(first instanceof List<?> values)) {
+          return changeCase(name, first);
+        }
         var output = new ArrayList<Object>();
-        for (Object item : values) output.add(changeCase(name, item));
+        for (Object item : values) {
+          output.add(changeCase(name, item));
+        }
         return output;
       }
       case "repeat", "split", "join", "contains" -> {
-        if (args.size() != 2) throw new IllegalArgumentException("Expected two arguments to @" + name);
+        if (args.size() != 2) {
+          throw new IllegalArgumentException("Expected two arguments to @" + name);
+        }
         Object second = args.get(1);
-        if (name.equals("contains")) return membership(first).test(second);
+        if (name.equals("contains")) {
+          return membership(first).test(second);
+        }
         if (name.equals("repeat")) {
           if (!(second instanceof Integer count) || count < 0) {
             throw new IllegalArgumentException("@repeat requires a nonnegative integer count");
@@ -188,7 +243,9 @@ final class Builtins {
         String separator = text(second);
         if (name.equals("join")) {
           var joined = new StringJoiner(separator);
-          for (Object item : list(first)) joined.add(text(item));
+          for (Object item : list(first)) {
+            joined.add(text(item));
+          }
           return joined.toString();
         }
         var parts = new ArrayList<Object>();
@@ -196,17 +253,21 @@ final class Builtins {
         if (separator.isEmpty()) {
           input.codePoints().forEach(cp -> parts.add(Character.toString(cp)));
         } else {
-          for (String part : input.split(Pattern.quote(separator), -1)) parts.add(part);
+          Collections.addAll(parts, input.split(Pattern.quote(separator), -1));
         }
         return parts;
       }
       case "listConcat" -> {
         var joined = new ArrayList<Object>();
-        for (Object arg : args) list(arg).forEach(joined::add);
+        for (Object arg : args) {
+          list(arg).forEach(joined::add);
+        }
         return joined;
       }
       case "flatten", "keys", "vals" -> {
-        if (args.size() != 1) throw new IllegalArgumentException("Expected @" + name + "(object)");
+        if (args.size() != 1) {
+          throw new IllegalArgumentException("Expected @" + name + "(object)");
+        }
         var values = new ArrayList<Object>();
         for (var entry : object(first).entrySet()) {
           if (name.equals("keys")) {
@@ -234,13 +295,16 @@ final class Builtins {
         object(first);
         for (Object k : rest) {
           Object value = child(first, k);
-          if (value == null) throw new IllegalArgumentException("Missing key " + key(k));
+          if (value == null) {
+            throw new IllegalArgumentException("Missing key " + key(k));
+          }
           result.put(key(k), value);
         }
       }
       case "discard" -> {
         var base = object(first);
-        paths: for (Object k : rest) {
+        paths:
+        for (Object k : rest) {
           var parent = base;
           if (k instanceof List<?> path) {
             for (int i = 0; i < path.size() - 1; i++) {

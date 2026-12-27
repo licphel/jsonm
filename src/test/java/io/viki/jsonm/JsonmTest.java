@@ -13,7 +13,7 @@ class JsonmTest {
             @define math @import("lib:math")
             [@math.twice(4), @put(@import("settings"), "n", 99), @import("settings")]
             """),
-        "lib:math", Jsonm.compile("@define twice(n) @expr($n * 2)"),
+        "lib:math", Jsonm.compile("@define twice(n) ($n * 2)"),
         "demo:loop", Jsonm.compile("@import('loop')"));
     var jsonm = new Jsonm().register(modules::get).register(name -> {
       if (!name.equals("demo:settings")) return null;

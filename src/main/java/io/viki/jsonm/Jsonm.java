@@ -50,30 +50,23 @@ import java.util.regex.Pattern;
  * {@code @contains} tests list membership, object keys or substrings. A filter indexes each referenced
  * list once per evaluation. String operations include {@code @concat}, {@code @join}, {@code @split},
  * {@code @repeat}, {@code @upper}, {@code @lower}, {@code @cap} and {@code @uncap}.
- * {@code @choice} evaluates only the branch selected by the expansion flags.
+ * A conditional expression evaluates only the branch selected by the expansion flags.
  *
  * <p>Each expansion owns its bindings and recursion stack. Provider access follows provider threading rules.
  */
 public final class Jsonm {
   private final List<ModuleLoader> loaders = new ArrayList<>();
 
+  /**
+   * Creates an expander with providers in lookup order.
+   *
+   * @param loaders providers consulted for document identifiers not handled by earlier providers
+   * @throws NullPointerException if the provider array or one of its entries is {@code null}
+   */
   public Jsonm(ModuleLoader... loaders) {
-    for (var loader : loaders) register(loader);
-  }
-
-  /** Register in search order before publishing this instance to other threads. */
-  public Jsonm register(ModuleLoader loader) {
-    loaders.add(Objects.requireNonNull(loader));
-    return this;
-  }
-
-  private Source load(String id) {
-    if (id.equals(Standard.ID)) return Standard.SOURCE;
     for (var loader : loaders) {
-      var source = loader.load(id);
-      if (source != null) return source;
+      register(loader);
     }
-    throw new IllegalArgumentException("Unknown JSONM module " + id);
   }
 
   private static String namespace(String id) {
@@ -82,7 +75,9 @@ public final class Jsonm {
   }
 
   private static String resolve(String current, String path) {
-    if (path.contains(":")) return path;
+    if (path.contains(":")) {
+      return path;
+    }
     return current.substring(0, current.indexOf(':') + 1) + path;
   }
 
@@ -98,23 +93,93 @@ public final class Jsonm {
     return new Parser(text).parse();
   }
 
-  /** Encode on each expansion. The caller coordinates mutation of the retained input. */
+  /**
+   * Creates a source that encodes the supplied host value each time it is expanded. The source
+   * retains the value and encoder, so the caller coordinates mutations and supplies an encoder
+   * safe for concurrent calls when the source is shared.
+   *
+   * @param value   the host value retained by the source
+   * @param encoder conversion from the host value to a JSON-compatible tree
+   * @param <T>     the host value type
+   * @return a reusable source that produces an owned copy of each encoded value
+   * @throws IllegalArgumentException if the encoder produces an unsupported JSON value
+   */
   public static <T> Source literal(T value, Encoder<? super T> encoder) {
     return new Source(Map.of(), scope -> Values.copy(encoder.encode(value)));
   }
 
+  /**
+   * Creates a source from a snapshot of a JSON-compatible value. Each expansion receives its own
+   * copy, so later mutations to the original value do not affect the source.
+   *
+   * @param data the JSON-compatible value to snapshot
+   * @return a reusable source containing the snapshot
+   * @throws IllegalArgumentException if {@code data} contains an unsupported value
+   */
+  public static Source literal(Object data) {
+    Object snapshot = Values.copy(data);
+    return new Source(Map.of(), scope -> Values.copy(snapshot));
+  }
+
+  static void validateBinding(String name, Object value) {
+    if (!(value instanceof Integer || value instanceof Float || value instanceof Double
+        || value instanceof Boolean || value instanceof String)) {
+      throw new IllegalArgumentException("Unsupported JSONM environment value for " + name + ": " + value);
+    }
+  }
+
+  /**
+   * Adds a provider after the providers already registered. Register providers before sharing this
+   * expander with other threads.
+   *
+   * @param loader the provider to add
+   * @return this expander for further configuration
+   * @throws NullPointerException if {@code loader} is {@code null}
+   */
+  public Jsonm register(ModuleLoader loader) {
+    loaders.add(Objects.requireNonNull(loader));
+    return this;
+  }
+
+  private Source load(String id) {
+    if (id.equals(Standard.ID)) {
+      return Standard.SOURCE;
+    }
+    for (var loader : loaders) {
+      var source = loader.load(id);
+      if (source != null) {
+        return source;
+      }
+    }
+    throw new IllegalArgumentException("Unknown JSONM module " + id);
+  }
+
+  /**
+   * Expands a document and converts its value to a host representation.
+   *
+   * @param id      the root document identifier
+   * @param decoder conversion from the expanded JSON value to the requested host type
+   * @param <T>     the decoded host type
+   * @return the decoded host value
+   * @throws IllegalArgumentException if document lookup, expansion, or decoding fails
+   */
   public <T> T decode(String id, Decoder<T> decoder) {
     return decoder.decode(expand(id));
   }
 
+  /**
+   * Expands a document with environment bindings and converts its value to a host representation.
+   *
+   * @param id          the root document identifier
+   * @param environment values available to document expressions
+   * @param decoder     conversion from the expanded JSON value to the requested host type
+   * @param <T>         the decoded host type
+   * @return the decoded host value
+   * @throws IllegalArgumentException if a binding is unsupported or document lookup, expansion,
+   *                                  or decoding fails
+   */
   public <T> T decode(String id, Map<String, ?> environment, Decoder<T> decoder) {
     return decoder.decode(expand(id, environment));
-  }
-
-  /** Snapshot a JSON value. Every expansion owns its result. */
-  public static Source literal(Object data) {
-    Object snapshot = Values.copy(data);
-    return new Source(Map.of(), scope -> Values.copy(snapshot));
   }
 
   /**
@@ -133,10 +198,11 @@ public final class Jsonm {
    * Expands a document with case-sensitive environment variables shared by all nested calls.
    * The variables are snapshotted for this expansion and never stored on the source.
    *
-   * @param id root source
+   * @param id          root source
    * @param environment names bound to Integer, Float, Double, String or Boolean values for
-   *                    line directives, {@code @expr} and {@code @choice}
+   *                    line directives and value expressions
    * @return the evaluated value
+   * @throws IllegalArgumentException if a binding is unsupported or lookup or evaluation fails
    */
   public Object expand(String id, Map<String, ?> environment) {
     var snapshot = Map.copyOf(environment);
@@ -147,8 +213,15 @@ public final class Jsonm {
   }
 
   /**
-   * Fold a document against known environment variables. Static root fields are copied on
-   * reuse. Unresolved fields run against fresh bindings without retaining an expansion scope.
+   * Prepares a document against bindings that remain fixed for every later evaluation. Static
+   * root fields are copied on reuse, while unresolved expressions run against fresh runtime
+   * bindings without retaining an expansion scope.
+   *
+   * @param id    the root document identifier
+   * @param known bindings fixed during preparation
+   * @return a reusable template that evaluates unresolved expressions on demand
+   * @throws IllegalArgumentException if a binding is unsupported, lookup fails, or preparation
+   *                                  evaluates an invalid selected expression
    */
   public JsonmTemplate prepare(String id, Map<String, ?> known) {
     var snapshot = Map.copyOf(known);
@@ -177,13 +250,6 @@ public final class Jsonm {
   private Object evaluate(String id, Map<String, ?> environment, Imports imports) {
     var scope = new Scope(imports, id, id, new LinkedHashSet<>(), Map.of(), environment, Map.of(), Set.of());
     return scope.invoke(id, List.of(), Map.of());
-  }
-
-  static void validateBinding(String name, Object value) {
-    if (!(value instanceof Integer || value instanceof Float || value instanceof Double
-        || value instanceof Boolean || value instanceof String)) {
-      throw new IllegalArgumentException("Unsupported JSONM environment value for " + name + ": " + value);
-    }
   }
 
   interface Expression {
@@ -239,7 +305,8 @@ public final class Jsonm {
   }
 
   private record Target(String id, String name) {
-    @Override public String toString() {
+    @Override
+    public String toString() {
       return name.isEmpty() ? id : id + "@" + name;
     }
   }
@@ -260,21 +327,31 @@ public final class Jsonm {
 
     Imports(Function<String, Source> provider, boolean preparing) {
       this.preparing = preparing;
-      if (preparing) fields = new IdentityHashMap<>();
+      if (preparing) {
+        fields = new IdentityHashMap<>();
+      }
       this.provider = provider;
     }
 
     Source link(String id) {
       Source existing = sources.get(id);
-      if (existing != null) return existing;
-      if (!linking.add(id)) throw new IllegalArgumentException("Recursive @include " + linking + " -> " + id);
+      if (existing != null) {
+        return existing;
+      }
+      if (!linking.add(id)) {
+        throw new IllegalArgumentException("Recursive @include " + linking + " -> " + id);
+      }
       var source = provider.apply(id);
       var names = new HashMap<String, Target>();
-      for (String name : source.definitions.keySet()) names.put(name, new Target(id, name));
+      for (String name : source.definitions.keySet()) {
+        names.put(name, new Target(id, name));
+      }
       for (String path : source.includes) {
         String other = resolve(id, path);
         var library = link(other);
-        if (library.exports.isEmpty()) throw new IllegalArgumentException("No @define in " + other);
+        if (library.exports.isEmpty()) {
+          throw new IllegalArgumentException("No @define in " + other);
+        }
         for (String name : library.exports) {
           var previous = names.putIfAbsent(name, new Target(other, name));
           if (previous != null) {
@@ -292,11 +369,11 @@ public final class Jsonm {
   /**
    * Provides bindings for one call within a thread-confined expansion.
    *
-   * @param imports links declarations in this expansion
-   * @param root the document that establishes the expansion identity
-   * @param current the source used for relative names
-   * @param chain the active calls in this expansion
-   * @param locals the values visible to expressions in this call
+   * @param imports     links declarations in this expansion
+   * @param root        the document that establishes the expansion identity
+   * @param current     the source used for relative names
+   * @param chain       the active calls in this expansion
+   * @param locals      the values visible to expressions in this call
    * @param environment immutable definitions shared within the expansion
    */
   record Scope(Imports imports, String root, String current, Set<Target> chain,
@@ -309,7 +386,7 @@ public final class Jsonm {
       var bindings = new HashMap<>(locals);
       var child = new Scope(imports, root, current, chain, bindings, environment, nested, hidden);
       if (source instanceof List<?> list) {
-        var output = new ArrayList<Object>();
+        var output = new ArrayList<>();
         for (int i = 0; i < list.size(); i++) {
           bindings.put("i", i);
           output.add(body.eval(child));
@@ -338,7 +415,9 @@ public final class Jsonm {
 
     Object field(Expression field) {
       Object known = imports.fields.get(field);
-      if (known != null) return Values.copy(known);
+      if (known != null) {
+        return Values.copy(known);
+      }
       Object value = field.eval(this);
       if (preparing()) {
         Values.checkOutput(value);
@@ -350,7 +429,9 @@ public final class Jsonm {
     Object variable(String name) {
       Object result = locals.containsKey(name) ? locals.get(name) : environment.get(name);
       if (result == null) {
-        if (preparing()) throw new DeferredInput();
+        if (preparing()) {
+          throw new DeferredInput();
+        }
         throw new MissingValue("Unknown parameter $" + name);
       }
       return Values.copy(result);
@@ -377,7 +458,9 @@ public final class Jsonm {
     Macro closure(Source source) {
       var captures = Map.copyOf(locals);
       return new Macro(source.parameters.size(), (args, named) -> {
-        if (!imports.active.add(source)) throw new IllegalArgumentException("Recursive local macro");
+        if (!imports.active.add(source)) {
+          throw new IllegalArgumentException("Recursive local macro");
+        }
         try {
           var scope = new Scope(imports, root, current, chain, new HashMap<>(captures), environment, nested, hidden);
           return scope.evaluate(source, args, named);
@@ -389,9 +472,13 @@ public final class Jsonm {
 
     Object lookup(String path) {
       int dot = path.indexOf('.');
-      if (dot < 0) return variable(path);
+      if (dot < 0) {
+        return variable(path);
+      }
       Object value = variable(path.substring(0, dot));
-      for (String key : path.substring(dot + 1).split("[.]")) value = Builtins.accessChild(value, key);
+      for (String key : path.substring(dot + 1).split("[.]")) {
+        value = Builtins.accessChild(value, key);
+      }
       return value;
     }
 
@@ -409,8 +496,8 @@ public final class Jsonm {
      * Evaluates a built-in operation or calls a document. Document names inherit the current
      * namespace when unqualified.
      *
-     * @param name the call target before interpolation
-     * @param args the positional values
+     * @param name  the call target before interpolation
+     * @param args  the positional values
      * @param named the arguments supplied by name
      * @return the operation or document result
      * @throws IllegalArgumentException if the target or its arguments are invalid
@@ -422,22 +509,30 @@ public final class Jsonm {
     Object reference(String name) {
       String path = interpolate(name);
       Expression local = nested.get(path);
-      if (local != null) return local.eval(this);
-      if (Primitives.names().contains(path)) return Primitives.reference(path);
+      if (local != null) {
+        return local.eval(this);
+      }
+      if (Primitives.names().contains(path)) {
+        return Primitives.reference(path);
+      }
       int dot = path.indexOf('.');
       if (dot > 0) {
         String prefix = path.substring(0, dot);
         if (nested.containsKey(prefix) || !imports.link(current).aliases.containsKey(prefix)
             && imports.visible.get(current).containsKey(prefix)) {
           Object item = reference(prefix);
-          for (String part : path.substring(dot + 1).split("[.]")) item = Builtins.accessChild(item, part);
+          for (String part : path.substring(dot + 1).split("[.]")) {
+            item = Builtins.accessChild(item, part);
+          }
           return item;
         }
       }
       Target target = resolveMacro(path);
       Source document = imports.link(target.id);
       Source source = target.name.isEmpty() ? document : document.definitions.get(target.name);
-      if (!source.function) return invoke(target, List.of(), Map.of());
+      if (!source.function) {
+        return invoke(target, List.of(), Map.of());
+      }
       return new Macro(source.parameters.size(), (args, named) -> invoke(target, args, named));
     }
 
@@ -456,7 +551,9 @@ public final class Jsonm {
         }
       }
       Target macro = imports.visible.get(current).get(path);
-      if (macro != null && !hidden.contains(path)) return macro;
+      if (macro != null && !hidden.contains(path)) {
+        return macro;
+      }
       if (!hidden.contains("std") && !hidden.contains(path) && !imports.link(current).hidden.contains("std")
           && !imports.link(current).hidden.contains(path) && Standard.SOURCE.exports.contains(path)) {
         return new Target(Standard.ID, path);
@@ -468,8 +565,8 @@ public final class Jsonm {
      * Evaluates a source with fresh bindings. Defaults can use earlier parameters, and
      * a source may be called again after its previous call returns.
      *
-     * @param id the exact source identifier
-     * @param args the positional values in declaration order
+     * @param id    the exact source identifier
+     * @param args  the positional values in declaration order
      * @param named the arguments supplied by name
      * @return the evaluated source body
      * @throws IllegalArgumentException if the call is recursive or expansion fails
@@ -487,16 +584,22 @@ public final class Jsonm {
         Source document = imports.link(id);
         Source source = target.name.isEmpty() ? document : document.definitions.get(target.name);
         boolean constant = !target.name.isEmpty() && !source.function;
-        if (constant && imports.constants.containsKey(target)) return Values.copy(imports.constants.get(target));
+        if (constant && imports.constants.containsKey(target)) {
+          return Values.copy(imports.constants.get(target));
+        }
         var bindings = new HashMap<String, Object>();
         String file = root.substring(Math.max(root.lastIndexOf('/'), root.indexOf(':')) + 1);
         bindings.put("self", file);
         bindings.put("namespace", namespace(root));
         bindings.put("source", id);
         Scope scope = new Scope(imports, root, id, chain, bindings, environment, Map.of(), Set.of());
-        if (chain.size() == 1 && target.name.isEmpty()) imports.entry = scope;
+        if (chain.size() == 1 && target.name.isEmpty()) {
+          imports.entry = scope;
+        }
         Object result = scope.evaluate(source, args, named);
-        if (constant) imports.constants.put(target, Values.copy(result));
+        if (constant) {
+          imports.constants.put(target, Values.copy(result));
+        }
         return result;
       } catch (DeferredInput deferred) {
         throw deferred;
