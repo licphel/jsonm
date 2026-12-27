@@ -18,7 +18,14 @@ final class Values {
     return number;
   }
 
+  static void checkOutput(Object value) {
+    if (value instanceof Macro) throw new IllegalArgumentException("A macro cannot be a JSON result");
+    if (value instanceof List<?> list) list.forEach(Values::checkOutput);
+    if (value instanceof Map<?, ?> map) map.values().forEach(Values::checkOutput);
+  }
+
   static Object copy(Object value) {
+    if (value instanceof Macro) return value;
     if (value instanceof List<?> list) {
       var result = new ArrayList<Object>(list.size());
       for (Object item : list) result.add(copy(item));

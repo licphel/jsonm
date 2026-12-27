@@ -49,6 +49,12 @@ final class Builtins {
     return object(parent).get(key(step));
   }
 
+  static Object accessChild(Object parent, Object key) {
+    Object result = child(parent, key);
+    if (result == null) throw new MissingValue("Missing key or index " + key);
+    return result;
+  }
+
   private static Object access(String name, List<Object> args) {
     boolean write = name.equals("put");
     if (args.size() < 2 || args.size() > 3 || write && args.size() != 3) {

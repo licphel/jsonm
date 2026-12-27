@@ -4,10 +4,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
-public final class JsonmChecks {
-  private JsonmChecks() {}
+class JsonmTest {
 
-  public static void main(String[] args) {
+  @org.junit.jupiter.api.Test void importIsolation() {
     var reads = new AtomicInteger();
     var modules = Map.of(
         "demo:main", Jsonm.compile("""
@@ -30,14 +29,23 @@ public final class JsonmChecks {
         assert expected.getMessage().contains(name);
       }
     }
+  }
+
+  @org.junit.jupiter.api.Test void literals() {
     assert new Jsonm(key -> Jsonm.compile("[null, 'a\\n', 1.25, 2147483648]")).expand("data")
         .equals(List.of(JsonNull.INSTANCE, "a\n", 1.25, 2147483648L));
+  }
+
+  @org.junit.jupiter.api.Test void partialBinding() {
     var damage = JsonmExpression.compile("$base * 1.5 * $player.bonus");
     var bound = damage.bind(Map.of("base", 12));
     assert !bound.isConstant();
     assert bound.bind(Map.of("player.bonus", 2)).isConstant();
     assert bound.evaluate(Map.of("player.bonus", 2)).equals(36D);
     assert JsonmExpression.compile("false && 1 / 0").bind(Map.of()).evaluate(Map.of()).equals(false);
+  }
+
+  @org.junit.jupiter.api.Test void conditionalErrors() {
     var lazy = JsonmExpression.compile("flag ? 1 / 0 : 42").bind(Map.of());
     assert lazy.evaluate(Map.of("flag", false)).equals(42);
     try {
@@ -46,6 +54,9 @@ public final class JsonmChecks {
     } catch (ArithmeticException expected) {
       // Only the selected branch executes.
     }
+  }
+
+  @org.junit.jupiter.api.Test void differentialFolding() {
     for (String op : List.of("+", "-", "*", "/", "%", "<", ">=", "==", "!=")) {
       var expression = JsonmExpression.compile("(a * 2 + 1) " + op + " (b + 2)");
       for (int a = -20; a <= 20; a++) {

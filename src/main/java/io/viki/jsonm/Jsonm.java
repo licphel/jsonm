@@ -17,8 +17,8 @@ import java.util.regex.Pattern;
  * These rules apply only to document calls. Ordinary strings retain their text.
  *
  * <p>Use {@code @include "namespace:macros/file"} to import that document's explicit
- * {@code @define name(parameters) value} declarations. For a macro without parameters,
- * {@code @define name value} is equivalent to {@code @define name() value}.
+ * {@code @define name(parameters) value} declarations. A declaration without a parameter list binds a value.
+ * An explicit empty parameter list declares a zero-argument function.
  * A declaration using {@code @definelocal} has the same syntax and is visible only
  * inside its defining document, including the bodies of its exported macros.
  * Imports are lexical and private.
@@ -68,6 +68,7 @@ public final class Jsonm {
   }
 
   private Source load(String id) {
+    if (id.equals(Standard.ID)) return Standard.SOURCE;
     for (var loader : loaders) {
       var source = loader.load(id);
       if (source != null) return source;
@@ -140,8 +141,42 @@ public final class Jsonm {
   public Object expand(String id, Map<String, ?> environment) {
     var snapshot = Map.copyOf(environment);
     snapshot.forEach(Jsonm::validateBinding);
-    return new Scope(new Imports(this::load), id, id, new LinkedHashSet<>(), Map.of(), snapshot)
-        .invoke(id, List.of(), Map.of());
+    Object result = evaluate(id, snapshot, new Imports(this::load, false));
+    Values.checkOutput(result);
+    return result;
+  }
+
+  /**
+   * Fold a document against known environment variables. Static root fields are copied on
+   * reuse. Unresolved fields run against fresh bindings without retaining an expansion scope.
+   */
+  public JsonmTemplate prepare(String id, Map<String, ?> known) {
+    var snapshot = Map.copyOf(known);
+    snapshot.forEach(Jsonm::validateBinding);
+    Imports preparation = new Imports(this::load, true);
+    try {
+      Object result = evaluate(id, snapshot, preparation);
+      Values.checkOutput(result);
+      return new JsonmTemplate(true, ignored -> Values.copy(result));
+    } catch (DeferredInput deferred) {
+      var sources = Map.copyOf(preparation.sources);
+      var constants = Collections.unmodifiableMap(preparation.fields);
+      return new JsonmTemplate(false, runtime -> {
+        runtime.forEach(Jsonm::validateBinding);
+        var bindings = new HashMap<String, Object>(runtime);
+        bindings.putAll(snapshot);
+        Imports imports = new Imports(name -> sources.containsKey(name) ? sources.get(name) : load(name), false);
+        imports.fields = constants;
+        Object result = evaluate(id, bindings, imports);
+        Values.checkOutput(result);
+        return result;
+      });
+    }
+  }
+
+  private Object evaluate(String id, Map<String, ?> environment, Imports imports) {
+    var scope = new Scope(imports, id, id, new LinkedHashSet<>(), Map.of(), environment, Map.of(), Set.of());
+    return scope.invoke(id, List.of(), Map.of());
   }
 
   static void validateBinding(String name, Object value) {
@@ -162,17 +197,25 @@ public final class Jsonm {
   public static final class Source {
     private final Map<String, @Nullable Expression> parameters;
     private final Expression body;
+    private final boolean function;
     private final List<String> includes;
     private final Map<String, Source> definitions;
     private final Set<String> exports;
     private final Map<String, String> aliases;
+    private final Set<String> hidden;
 
     Source(Map<String, @Nullable Expression> parameters, Expression body) {
-      this(parameters, body, List.of(), Map.of(), Set.of(), Map.of());
+      this(parameters, body, false);
+    }
+
+    Source(Map<String, @Nullable Expression> parameters, Expression body, boolean function) {
+      this(parameters, body, List.of(), Map.of(), Set.of(), Map.of(), Set.of(), function);
     }
 
     Source(Map<String, @Nullable Expression> parameters, Expression body, List<String> includes,
-           Map<String, Source> definitions, Set<String> exports, Map<String, String> aliases) {
+           Map<String, Source> definitions, Set<String> exports, Map<String, String> aliases, Set<String> hidden, boolean function) {
+      this.function = function;
+      this.hidden = Set.copyOf(hidden);
       this.aliases = Map.copyOf(aliases);
       this.exports = Set.copyOf(exports);
       this.includes = List.copyOf(includes);
@@ -189,6 +232,10 @@ public final class Jsonm {
     public boolean requiresArguments() {
       return parameters.values().stream().anyMatch(Objects::isNull);
     }
+
+    boolean exportsName(String name) {
+      return exports.contains(name);
+    }
   }
 
   private record Target(String id, String name) {
@@ -202,10 +249,18 @@ public final class Jsonm {
     private final Function<String, Source> provider;
     private final Map<String, Source> sources = new HashMap<>();
     private final Map<String, Map<String, Target>> visible = new HashMap<>();
+    private final Set<Source> active = new HashSet<>();
+    private final Map<Target, Object> constants = new HashMap<>();
     private final Map<String, Object> loaded = new HashMap<>();
     private final Set<String> linking = new LinkedHashSet<>();
 
-    Imports(Function<String, Source> provider) {
+    private final boolean preparing;
+    private Map<Expression, Object> fields = Map.of();
+    private @Nullable Scope entry;
+
+    Imports(Function<String, Source> provider, boolean preparing) {
+      this.preparing = preparing;
+      if (preparing) fields = new IdentityHashMap<>();
       this.provider = provider;
     }
 
@@ -245,13 +300,14 @@ public final class Jsonm {
    * @param environment immutable definitions shared within the expansion
    */
   record Scope(Imports imports, String root, String current, Set<Target> chain,
-               Map<String, Object> locals, Map<String, ?> environment) {
-    private static final Pattern VARIABLE = Pattern.compile("[$][{]([A-Za-z_]\\w*)[}]");
+               Map<String, Object> locals, Map<String, ?> environment,
+               Map<String, Expression> nested, Set<String> hidden) {
+    private static final Pattern VARIABLE = Pattern.compile("[$][{]([A-Za-z_][.\\w]*)[}]");
 
     Object mapIndexed(Object source, Expression body) {
       // Only the invocation owns these bindings. Each nested mapping creates its own scope.
       var bindings = new HashMap<>(locals);
-      var child = new Scope(imports, root, current, chain, bindings, environment);
+      var child = new Scope(imports, root, current, chain, bindings, environment, nested, hidden);
       if (source instanceof List<?> list) {
         var output = new ArrayList<Object>();
         for (int i = 0; i < list.size(); i++) {
@@ -272,17 +328,71 @@ public final class Jsonm {
       throw new IllegalArgumentException("Expected a list or object as the first argument to @mapi");
     }
 
+    boolean preparing() {
+      return imports.preparing;
+    }
+
+    boolean rootFields() {
+      return this == imports.entry && (preparing() || !imports.fields.isEmpty());
+    }
+
+    Object field(Expression field) {
+      Object known = imports.fields.get(field);
+      if (known != null) return Values.copy(known);
+      Object value = field.eval(this);
+      if (preparing()) {
+        Values.checkOutput(value);
+        imports.fields.put(field, Values.copy(value));
+      }
+      return value;
+    }
+
     Object variable(String name) {
-      Object result = locals.get(name);
+      Object result = locals.containsKey(name) ? locals.get(name) : environment.get(name);
       if (result == null) {
-        throw new IllegalArgumentException("Unknown parameter $" + name);
+        if (preparing()) throw new DeferredInput();
+        throw new MissingValue("Unknown parameter $" + name);
       }
       return Values.copy(result);
     }
 
     String interpolate(String text) {
       return VARIABLE.matcher(text).replaceAll(match ->
-          Matcher.quoteReplacement(String.valueOf(variable(match.group(1)))));
+          Matcher.quoteReplacement(String.valueOf(lookup(match.group(1)))));
+    }
+
+    Scope nested(Map<String, Source> declarations, Set<String> removed) {
+      var macros = new HashMap<>(nested);
+      var blocked = new HashSet<>(hidden);
+      blocked.addAll(removed);
+      removed.forEach(macros::remove);
+      var scope = new Scope(imports, root, current, chain, locals, environment, macros, blocked);
+      declarations.forEach((name, source) -> {
+        Macro macro = scope.closure(source);
+        macros.put(name, ignored -> source.function ? macro : macro.apply());
+      });
+      return scope;
+    }
+
+    Macro closure(Source source) {
+      var captures = Map.copyOf(locals);
+      return new Macro(source.parameters.size(), (args, named) -> {
+        if (!imports.active.add(source)) throw new IllegalArgumentException("Recursive local macro");
+        try {
+          var scope = new Scope(imports, root, current, chain, new HashMap<>(captures), environment, nested, hidden);
+          return scope.evaluate(source, args, named);
+        } finally {
+          imports.active.remove(source);
+        }
+      });
+    }
+
+    Object lookup(String path) {
+      int dot = path.indexOf('.');
+      if (dot < 0) return variable(path);
+      Object value = variable(path.substring(0, dot));
+      for (String key : path.substring(dot + 1).split("[.]")) value = Builtins.accessChild(value, key);
+      return value;
     }
 
     Object require(String path) {
@@ -306,30 +416,52 @@ public final class Jsonm {
      * @throws IllegalArgumentException if the target or its arguments are invalid
      */
     Object call(String name, List<Object> args, Map<String, Object> named) {
+      return Macro.of(reference(name)).call().invoke(args, named);
+    }
+
+    Object reference(String name) {
       String path = interpolate(name);
-      if (Builtins.NAMES.contains(path)) {
-        if (!named.isEmpty()) {
-          throw new IllegalArgumentException("Named argument to @" + path);
+      Expression local = nested.get(path);
+      if (local != null) return local.eval(this);
+      if (Primitives.names().contains(path)) return Primitives.reference(path);
+      int dot = path.indexOf('.');
+      if (dot > 0) {
+        String prefix = path.substring(0, dot);
+        if (nested.containsKey(prefix) || !imports.link(current).aliases.containsKey(prefix)
+            && imports.visible.get(current).containsKey(prefix)) {
+          Object item = reference(prefix);
+          for (String part : path.substring(dot + 1).split("[.]")) item = Builtins.accessChild(item, part);
+          return item;
         }
-        return Builtins.apply(path, args);
       }
+      Target target = resolveMacro(path);
+      Source document = imports.link(target.id);
+      Source source = target.name.isEmpty() ? document : document.definitions.get(target.name);
+      if (!source.function) return invoke(target, List.of(), Map.of());
+      return new Macro(source.parameters.size(), (args, named) -> invoke(target, args, named));
+    }
+
+    private Target resolveMacro(String path) {
       int dot = path.indexOf('.');
       if (dot > 0) {
         String alias = path.substring(0, dot);
-        Source document = imports.link(current);
-        String library = document.aliases.get(alias);
+        String library = imports.link(current).aliases.get(alias);
         if (library != null) {
           String id = resolve(current, library);
           String member = path.substring(dot + 1);
           if (!imports.link(id).exports.contains(member)) {
             throw new IllegalArgumentException("Unknown macro " + member + " in " + id);
           }
-          return invoke(new Target(id, member), args, named);
+          return new Target(id, member);
         }
       }
       Target macro = imports.visible.get(current).get(path);
-      if (macro != null) return invoke(macro, args, named);
-      return invoke(resolve(current, path), args, named);
+      if (macro != null && !hidden.contains(path)) return macro;
+      if (!hidden.contains("std") && !hidden.contains(path) && !imports.link(current).hidden.contains("std")
+          && !imports.link(current).hidden.contains(path) && Standard.SOURCE.exports.contains(path)) {
+        return new Target(Standard.ID, path);
+      }
+      return new Target(resolve(current, path), "");
     }
 
     /**
@@ -354,39 +486,50 @@ public final class Jsonm {
       try {
         Source document = imports.link(id);
         Source source = target.name.isEmpty() ? document : document.definitions.get(target.name);
+        boolean constant = !target.name.isEmpty() && !source.function;
+        if (constant && imports.constants.containsKey(target)) return Values.copy(imports.constants.get(target));
         var bindings = new HashMap<String, Object>();
         String file = root.substring(Math.max(root.lastIndexOf('/'), root.indexOf(':')) + 1);
         bindings.put("self", file);
         bindings.put("namespace", namespace(root));
         bindings.put("source", id);
-        Scope scope = new Scope(imports, root, id, chain, bindings, environment);
-        int index = 0;
-        for (var param : source.parameters.entrySet()) {
-          String key = param.getKey();
-          Object value = named.get(key);
-          if (index < args.size()) {
-            if (value != null) {
-              throw new IllegalArgumentException("Duplicate argument " + key);
-            }
-            value = args.get(index++);
-          }
-          if (value == null) {
-            if (param.getValue() == null) {
-              throw new IllegalArgumentException("Missing argument " + key);
-            }
-            value = param.getValue().eval(scope);
-          }
-          bindings.put(key, value);
-        }
-        if (index != args.size() || !source.parameters.keySet().containsAll(named.keySet())) {
-          throw new IllegalArgumentException("Unexpected arguments " + named.keySet());
-        }
-        return source.body.eval(scope);
+        Scope scope = new Scope(imports, root, id, chain, bindings, environment, Map.of(), Set.of());
+        if (chain.size() == 1 && target.name.isEmpty()) imports.entry = scope;
+        Object result = scope.evaluate(source, args, named);
+        if (constant) imports.constants.put(target, Values.copy(result));
+        return result;
+      } catch (DeferredInput deferred) {
+        throw deferred;
       } catch (RuntimeException failure) {
         throw new IllegalArgumentException(target + " -> " + failure.getMessage(), failure);
       } finally {
         chain.remove(target);
       }
+    }
+
+    private Object evaluate(Source source, List<Object> args, Map<String, Object> named) {
+      int index = 0;
+      for (var param : source.parameters.entrySet()) {
+        String key = param.getKey();
+        Object value = named.get(key);
+        if (index < args.size()) {
+          if (value != null) {
+            throw new IllegalArgumentException("Duplicate argument " + key);
+          }
+          value = args.get(index++);
+        }
+        if (value == null) {
+          if (param.getValue() == null) {
+            throw new IllegalArgumentException("Missing argument " + key);
+          }
+          value = param.getValue().eval(this);
+        }
+        locals.put(key, value);
+      }
+      if (index != args.size() || !source.parameters.keySet().containsAll(named.keySet())) {
+        throw new IllegalArgumentException("Unexpected arguments " + named.keySet());
+      }
+      return source.body.eval(this);
     }
   }
 }

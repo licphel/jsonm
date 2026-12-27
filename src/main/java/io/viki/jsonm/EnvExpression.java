@@ -69,8 +69,8 @@ interface EnvExpression {
     return truth(eval(env));
   }
 
-  private static boolean truth(Object result) {
-    if (result instanceof Undefined) return false;
+  static boolean truth(Object result) {
+    if (result instanceof Undefined || result == JsonNull.INSTANCE) return false;
     if (result instanceof Boolean flag) return flag;
     if (result instanceof Number number) return number.doubleValue() != 0;
     if (result instanceof String string) return !string.isEmpty();
@@ -90,6 +90,8 @@ interface EnvExpression {
 
   record Variable(String name, boolean local, boolean presence) implements EnvExpression {
     @Override public Object eval(Context env) {
+      if (env.document != null && env.document.preparing() && !env.variables.containsKey(name)
+          && !(local && env.document.locals().containsKey(name))) throw new DeferredInput();
       if (presence) return env.variables.containsKey(name);
       if (local && env.document != null) {
         return env.document.variable(name);
@@ -116,6 +118,24 @@ interface EnvExpression {
       var inner = operand.fold(known);
       if (inner instanceof Literal literal) return new Literal(!truth(literal.scalar));
       return new Negation(inner);
+    }
+  }
+
+  record Coalesce(EnvExpression left, EnvExpression fallback) implements EnvExpression {
+    @Override public Object eval(Context env) {
+      Object value;
+      try {
+        value = left.eval(env);
+      } catch (MissingValue missing) {
+        return fallback.eval(env);
+      }
+      return value == JsonNull.INSTANCE || value instanceof Undefined ? fallback.eval(env) : value;
+    }
+
+    @Override public EnvExpression fold(Map<String, ?> known) {
+      var value = left.fold(known);
+      if (value instanceof Literal literal) return literal.scalar == JsonNull.INSTANCE ? fallback.fold(known) : value;
+      return new Coalesce(value, fallback.fold(known));
     }
   }
 

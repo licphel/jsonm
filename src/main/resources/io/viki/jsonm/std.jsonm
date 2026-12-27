@@ -1,0 +1,65 @@
+@define get @getValue
+@define put @setValue
+@define keys @getKeys
+@define vals @getValues
+@define flatten @getEntries
+@define select @selectKeys
+@define discard @discardKeys
+@define concat @combineLists
+@define concact @concatenateLists
+@define upper @toUpperCase
+@define lower @toLowerCase
+@define cap @capitalizeFirst
+@define uncap @uncapitalizeFirst
+@define split @splitString
+@define join @joinStrings
+@define contains @testContains
+@define union @unionLists
+@define remove @removeValues
+@define map @transformCollection
+@define filter @filterCollection
+@define fold @reduceCollection
+@define sort @sortCollection
+@define flat @flattenList
+@define repeat @repeatValue
+@define range @createRange
+@define zip @zipLists
+@define len @getLength
+@define distinct @getDistinct
+@define object @buildObject
+@define replace @replaceString
+@define trim @trimString
+@define fmt @formatString
+@define min @getMinimum
+@define max @getMaximum
+@define clamp @clampNumber
+@define floor @roundDown
+@define ceil @roundUp
+@define round @roundNumber
+@define abs @getAbsolute
+@define pow @getPower
+@define sqrt @getSquareRoot
+@define groupBy @groupCollection
+@define indexBy @indexCollection
+@define find @findValue
+@define any @testAny
+@define all @testAll
+@define slice @sliceList
+@define intersection @intersectLists
+@define difference @subtractLists
+@define fromKeys @buildFromKeys
+@define has @testContains
+@define entries @getEntries
+@define values @getValues
+@define fromEntries @buildObject
+@define sortBy @sortCollection
+@define identity(x) $x
+@define flatMap(values, mapper) @map($values, $mapper) | @flat()
+@define first(values) $values[0]
+@define last(values) $values[@len($values) - 1]
+@define take(values, n) @slice($values, 0, @min($n, @len($values)))
+@define drop(values, n) @slice($values, @min($n, @len($values)), @len($values))
+@define reverse(values) @repeat(@len($values), @define(i) $values[@len($values) - 1 - $i])
+@define sum(values) @fold($values, 0, @define(acc, v) $acc + $v)
+@define average(values) @sum($values) * 1.0 / @len($values)
+@define reject(values, predicate) @filter($values, @define(k, v) !@applyRow($predicate, $k, $v))

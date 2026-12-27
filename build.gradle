@@ -10,6 +10,8 @@ repositories {
 }
 
 dependencies {
+  testImplementation 'org.junit.jupiter:junit-jupiter:5.10.0'
+  testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.0'
   compileOnly 'org.jspecify:jspecify:1.0.0'
 }
 
@@ -24,16 +26,6 @@ tasks.withType(JavaCompile).configureEach {
   options.release = 17
 }
 
-tasks.register('jsonmChecks', JavaExec) {
-  dependsOn testClasses
-  classpath = sourceSets.test.runtimeClasspath
-  mainClass = 'io.viki.jsonm.JsonmChecks'
-  enableAssertions = true
-}
-
-
-// The suite uses Java assertions and runs without a third-party test engine.
 test {
-  dependsOn jsonmChecks
-  failOnNoDiscoveredTests = false
+  useJUnitPlatform()
 }
