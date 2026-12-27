@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
  */
 final class Builtins {
   /** Call names reserved for built-in operations before resource lookup. */
-  static final Set<String> NAMES = Set.of("get", "put", "concact", "flatten", "keys", "vals",
+  static final Set<String> NAMES = Set.of("get", "put", "listConcat", "flatten", "keys", "vals",
       "concat", "repeat", "split", "join", "upper", "lower", "cap", "uncap", "contains",
       "map", "select", "discard", "remove", "union");
 
@@ -200,7 +200,7 @@ final class Builtins {
         }
         return parts;
       }
-      case "concact" -> {
+      case "listConcat" -> {
         var joined = new ArrayList<Object>();
         for (Object arg : args) list(arg).forEach(joined::add);
         return joined;

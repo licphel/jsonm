@@ -19,7 +19,7 @@ class StandardTest {
         @select({a:1,b:2},'a') => {a:1}
         @discard({a:1},'b') => {a:1}
         @concat('a','b') => 'ab'
-        @concact([1],[1]) => [1,1]
+        @concatenateLists([1],[1]) => [1,1]
         @upper('hello') => 'HELLO'
         @lower('HI') => 'hi'
         @cap('red') => 'Red'

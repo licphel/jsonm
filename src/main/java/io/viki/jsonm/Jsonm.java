@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
  * requested fields. {@code @discard} silently skips missing fields and missing intermediate
  * keys, then continues with the remaining paths. Empty paths and traversal through an
  * existing non-object still fail. {@code @remove} filters matching list elements and
- * {@code @union} keeps distinct elements in encounter order. {@code @concact} retains duplicates.
+ * {@code @union} keeps distinct elements in encounter order. {@code @concat} retains duplicates.
  * {@code @keys}, {@code @vals} and {@code @flatten} preserve object iteration order.
  * {@code @mapi(collection, body)} evaluates the collection once and the body once per entry.
  * Lists bind {@code $i} to a zero-based integer, objects to the original string key.

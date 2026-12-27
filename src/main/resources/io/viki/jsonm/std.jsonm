@@ -6,7 +6,6 @@
 @define select @selectKeys
 @define discard @discardKeys
 @define concat @combineLists
-@define concact @concatenateLists
 @define upper @toUpperCase
 @define lower @toLowerCase
 @define cap @capitalizeFirst

@@ -15,7 +15,7 @@ final class Primitives {
       Map.entry("selectKeys", new Primitive("select", 2)),
       Map.entry("discardKeys", new Primitive("discard", 2)),
       Map.entry("combineLists", new Primitive("concat", 2)),
-      Map.entry("concatenateLists", new Primitive("concact", 2)),
+      Map.entry("concatenateLists", new Primitive("listConcat", 2)),
       Map.entry("toUpperCase", new Primitive("upper", 1)),
       Map.entry("toLowerCase", new Primitive("lower", 1)),
       Map.entry("capitalizeFirst", new Primitive("cap", 1)),
