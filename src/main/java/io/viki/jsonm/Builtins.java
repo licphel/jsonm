@@ -53,6 +53,7 @@ final class Builtins {
     return object(parent).get(key(step));
   }
 
+  /** Resolves one path step and distinguishes an absent value from a valid child. */
   static Object accessChild(Object parent, Object key) {
     Object result = child(parent, key);
     if (result == null) {
@@ -124,6 +125,7 @@ final class Builtins {
     throw new IllegalArgumentException("Expected a string, got " + value);
   }
 
+  /** Applies a whole-string or first-code-point case operation using locale-independent rules. */
   private static String changeCase(String name, Object input) {
     String value = text(input);
     if (value.isEmpty()) {

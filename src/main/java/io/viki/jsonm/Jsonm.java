@@ -3,6 +3,7 @@ package io.viki.jsonm;
 import org.jspecify.annotations.Nullable;
 
 import java.util.*;
+import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -56,6 +57,54 @@ import java.util.regex.Pattern;
  */
 public final class Jsonm {
   private final List<ModuleLoader> loaders = new ArrayList<>();
+  private final Map<String, Macro> functions = new HashMap<>();
+  private @Nullable BinaryOperator<Object> merger;
+
+  /**
+   * Enables host-owned values and combines interpolation results with a host-defined operation.
+   * Configure this before registering sources or sharing the engine.
+   *
+   * @param merge operation applied when interpolated values are combined from left to right
+   * @return this expander for further configuration
+   * @throws NullPointerException if {@code merge} is {@code null}
+   */
+  public Jsonm hostValues(BinaryOperator<Object> merge) {
+    merger = Objects.requireNonNull(merge);
+    return this;
+  }
+
+  /**
+   * Registers a positional callback that runs during evaluation and is deferred during preparation.
+   *
+   * @param name callback name, using a non-reserved identifier
+   * @param arity exact number of positional arguments accepted by the callback
+   * @param function callback that receives an immutable argument list
+   * @return this expander for further configuration
+   * @throws IllegalArgumentException if the name is invalid or reserved, the arity is negative,
+   *                                  or the name is already registered
+   * @throws NullPointerException if {@code function} is {@code null}
+   */
+  public Jsonm registerFunction(String name, int arity, Function<List<Object>, ?> function) {
+    Objects.requireNonNull(function);
+    if (arity < 0 || !name.matches("[a-zA-Z_]\\w*") || Primitives.names().contains(name)) {
+      throw new IllegalArgumentException("Invalid JSONM host function @" + name);
+    }
+    var macro = new Macro(arity, (args, named) -> {
+      if (args.size() != arity || !named.isEmpty()) {
+        throw new IllegalArgumentException("@" + name + " expects " + arity + " positional arguments");
+      }
+      return Values.copy(function.apply(List.copyOf(args)), merger != null);
+    });
+    if (functions.putIfAbsent(name, macro) != null) {
+      throw new IllegalArgumentException("Duplicate JSONM host function @" + name);
+    }
+    return this;
+  }
+
+  private void validate(Map<String, ?> bindings) {
+    if (merger == null) bindings.forEach(Jsonm::validateBinding);
+  }
+
 
   /**
    * Creates an expander with providers in lookup order.
@@ -105,7 +154,7 @@ public final class Jsonm {
    * @throws IllegalArgumentException if the encoder produces an unsupported JSON value
    */
   public static <T> Source literal(T value, Encoder<? super T> encoder) {
-    return new Source(Map.of(), scope -> Values.copy(encoder.encode(value)));
+    return new Source(Map.of(), scope -> Values.copy(encoder.encode(value), false));
   }
 
   /**
@@ -117,7 +166,7 @@ public final class Jsonm {
    * @throws IllegalArgumentException if {@code data} contains an unsupported value
    */
   public static Source literal(Object data) {
-    Object snapshot = Values.copy(data);
+    Object snapshot = Values.copy(data, false);
     return new Source(Map.of(), scope -> Values.copy(snapshot));
   }
 
@@ -185,7 +234,6 @@ public final class Jsonm {
   /**
    * Evaluates a root source without arguments. The root supplies {@code self} and
    * {@code namespace} throughout nested calls, while {@code source} identifies the current document.
-   *
    * @param id the root source identifier
    * @return the evaluated document value
    * @throws IllegalArgumentException if lookup, argument binding, or evaluation fails, including recursive calls
@@ -206,7 +254,7 @@ public final class Jsonm {
    */
   public Object expand(String id, Map<String, ?> environment) {
     var snapshot = Map.copyOf(environment);
-    snapshot.forEach(Jsonm::validateBinding);
+    validate(snapshot);
     Object result = evaluate(id, snapshot, new Imports(this::load, false));
     Values.checkOutput(result);
     return result;
@@ -225,8 +273,53 @@ public final class Jsonm {
    */
   public JsonmTemplate prepare(String id, Map<String, ?> known) {
     var snapshot = Map.copyOf(known);
-    snapshot.forEach(Jsonm::validateBinding);
-    Imports preparation = new Imports(this::load, true);
+    validate(snapshot);
+    return prepare(id, snapshot, this::load);
+  }
+
+  /**
+   * Prepares each field of an object as an independent template. Field names and spread objects
+   * must be fully known during preparation.
+   *
+   * @param id root source identifier for the object to prepare
+   * @param known values fixed for every returned field template
+   * @return immutable templates keyed by their resolved field names
+   * @throws IllegalArgumentException if the source is not an object, a field key is dynamic,
+   *                                  preparation fails, or a spread remains unresolved
+   */
+  public Map<String, JsonmTemplate> prepareFields(String id, Map<String, ?> known) {
+    var snapshot = Map.copyOf(known);
+    validate(snapshot);
+    Source document = load(id);
+    if (!(document.body instanceof Parser.ObjectBody object)) {
+      throw new IllegalArgumentException("Expected an object literal in " + id);
+    }
+    var templates = new LinkedHashMap<String, JsonmTemplate>();
+    for (var field : object.fields()) {
+      var key = field.key();
+      if (key != null && key.contains("${")) {
+        throw new IllegalArgumentException("Dynamic field name in " + id + ": " + key);
+      }
+      var source = new Source(document.parameters, object.declarations().wrap(field.value()), document.includes,
+          document.definitions, document.exports, document.aliases, document.hidden, document.function);
+      try {
+        var template = prepare(id, snapshot, path -> path.equals(id) ? source : load(path));
+        if (key != null) {
+          templates.put(key, template);
+        } else {
+          if (!template.isConstant()) throw new IllegalArgumentException("Dynamic field spread");
+          Builtins.object(template.evaluate(Map.of())).forEach((name, value) ->
+              templates.put(name, new JsonmTemplate(true, ignored -> Values.copy(value))));
+        }
+      } catch (IllegalArgumentException error) {
+        throw new IllegalArgumentException("Failed preparing " + id + " field " + key, error);
+      }
+    }
+    return Collections.unmodifiableMap(templates);
+  }
+
+  private JsonmTemplate prepare(String id, Map<String, ?> snapshot, Function<String, Source> provider) {
+    Imports preparation = new Imports(provider, true);
     try {
       Object result = evaluate(id, snapshot, preparation);
       Values.checkOutput(result);
@@ -235,7 +328,7 @@ public final class Jsonm {
       var sources = Map.copyOf(preparation.sources);
       var constants = Collections.unmodifiableMap(preparation.fields);
       return new JsonmTemplate(false, runtime -> {
-        runtime.forEach(Jsonm::validateBinding);
+        validate(runtime);
         var bindings = new HashMap<String, Object>(runtime);
         bindings.putAll(snapshot);
         Imports imports = new Imports(name -> sources.containsKey(name) ? sources.get(name) : load(name), false);
@@ -312,7 +405,22 @@ public final class Jsonm {
   }
 
   /** Linked once per expansion. Only explicit declarations are exported to the importer. */
-  private static final class Imports {
+  private final class Imports {
+    @Nullable Macro function(String name) {
+      Macro function = functions.get(name);
+      if (function != null && preparing) throw new DeferredInput();
+      return function;
+    }
+
+    Object merge(Object left, Object right) {
+      if (merger == null) return String.valueOf(left) + right;
+      return Objects.requireNonNull(merger.apply(left, right), "JSONM merge returned null");
+    }
+
+    boolean acceptsHostValues() {
+      return merger != null;
+    }
+
     private final Function<String, Source> provider;
     private final Map<String, Source> sources = new HashMap<>();
     private final Map<String, Map<String, Target>> visible = new HashMap<>();
@@ -437,6 +545,15 @@ public final class Jsonm {
       return Values.copy(result);
     }
 
+    Object singlePart(Object value) {
+      if (imports.acceptsHostValues() && Values.isOpaque(value)) return value;
+      return String.valueOf(value);
+    }
+
+    Object merge(Object left, Object right) {
+      return imports.merge(left, right);
+    }
+
     String interpolate(String text) {
       return VARIABLE.matcher(text).replaceAll(match ->
           Matcher.quoteReplacement(String.valueOf(lookup(match.group(1)))));
@@ -514,6 +631,10 @@ public final class Jsonm {
       }
       if (Primitives.names().contains(path)) {
         return Primitives.reference(path);
+      }
+      if (!imports.visible.get(current).containsKey(path)) {
+        Macro function = imports.function(path);
+        if (function != null) return function;
       }
       int dot = path.indexOf('.');
       if (dot > 0) {

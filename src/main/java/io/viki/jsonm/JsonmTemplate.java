@@ -3,7 +3,7 @@ package io.viki.jsonm;
 import java.util.Map;
 import java.util.function.Function;
 
-/** Immutable partial expansion. Concurrent evaluation requires thread-safe loaders. */
+/** Immutable partial expansion. Concurrent evaluation requires thread-safe loaders, functions and borrowed host values. */
 public final class JsonmTemplate {
   private final boolean constant;
   private final Function<Map<String, ?>, Object> evaluator;
@@ -27,7 +27,7 @@ public final class JsonmTemplate {
    * preparation take precedence over runtime bindings.
    *
    * @param environment values available to unresolved expressions
-   * @return the evaluated JSON-compatible value tree
+   * @return the owned result tree, with borrowed opaque leaves when host values are enabled
    */
   public Object evaluate(Map<String, ?> environment) {
     return evaluator.apply(environment);

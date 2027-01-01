@@ -7,7 +7,22 @@ uses only the JDK at runtime.
 ## A document
 
 A document may declare macros before its root value. Parameters use `$name`; `${name}` inserts a
-value into text. The former keeps the value's type, while the latter always produces a string.
+value into text. The former keeps the value's type. Interpolation produces a string by default.
+Expressions inside `${...}` can use calls and indexing, as in `${@upper($args[0])}`.
+
+## Host values
+
+Configure a `Jsonm` instance before preparing templates. Calling `hostValues(merge)` allows
+opaque leaves to pass by reference through bindings and function results. Lists and maps
+are still copied. A lone opaque interpolation retains its identity. Interpolation combines
+multiple parts strictly from the left, so three parts produce `merge(merge(a, b), c)`.
+Binary `+` also uses this merger when an operand is opaque. Injected values are never parsed
+again as source. The host owns their lifetime and any conversion back to JSON.
+
+`registerFunction(name, arity, callback)` exposes a positional function evaluated on demand.
+`prepareFields(id, known)` compiles a root object into independent templates by field name.
+Keys must be static and spread objects must be constant. Supply thread-safe callbacks if
+sharing the engine between threads.
 
 ```jsonm
 @define copper {

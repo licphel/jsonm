@@ -33,6 +33,7 @@ interface EnvExpression {
     throw new IllegalArgumentException("Expected a scalar condition, got " + result);
   }
 
+  /** Applies one binary operator while retaining integer and floating-point result types. */
   private static Object apply(String op, Object a, Object b) {
     if (op.equals("+") && (a instanceof String || b instanceof String)) {
       return a.toString() + b;
@@ -66,6 +67,7 @@ interface EnvExpression {
     };
   }
 
+  /** Applies numeric comparison or arithmetic after operands have been promoted. */
   private static Object decimal(String op, double a, double b) {
     return switch (op) {
       case "+" -> a + b;
@@ -90,6 +92,14 @@ interface EnvExpression {
    * @param source the list or object whose entries are tested
    * @return a new collection with the same shape containing only matching entries
    * @throws IllegalArgumentException if the source is not a list or object or a condition is invalid
+   */
+  /**
+   * Evaluates this predicate for each collection entry with per-entry bindings.
+   *
+   * @param scope document scope supplying macros and environment bindings
+   * @param source list or object whose values are tested
+   * @return a new collection retaining entries whose predicate evaluates to true
+   * @throws IllegalArgumentException if the source type or a predicate result is unsupported
    */
   default Object filter(Jsonm.Scope scope, Object source) {
     var bindings = new HashMap<String, Object>(scope.environment());
@@ -118,8 +128,10 @@ interface EnvExpression {
     return output;
   }
 
+  /** Evaluates this expression while preserving an unresolved variable marker when present. */
   Object eval(Context env);
 
+  /** Resolves an expression and converts a missing variable into an evaluation error. */
   default Object value(Context env) {
     Object result = eval(env);
     if (result instanceof Undefined missing) {
@@ -128,10 +140,12 @@ interface EnvExpression {
     return result;
   }
 
+  /** Evaluates this expression as a JSONM condition. */
   default boolean test(Context env) {
     return truth(eval(env));
   }
 
+  /** Opaque document callbacks are never speculatively executed. */
   /** Opaque document callbacks are never speculatively executed. */
   default EnvExpression fold(Map<String, ?> known) {
     return this;
@@ -151,6 +165,7 @@ interface EnvExpression {
       return document;
     }
 
+    /** Tests a value using a membership index retained for this evaluation context. */
     boolean contains(Jsonm.Expression source, Object item) {
       return indexes.computeIfAbsent(source, expression -> Builtins.membership(expression.eval(documentScope())))
           .test(item);
@@ -257,6 +272,14 @@ interface EnvExpression {
       return switch (op) {
         case "&&" -> left.test(env) && right.test(env);
         case "||" -> left.test(env) || right.test(env);
+        case "+" -> {
+          Object a = left.value(env);
+          Object b = right.value(env);
+          if (env.document != null && (Values.isOpaque(a) || Values.isOpaque(b))) {
+            yield env.document.merge(a, b);
+          }
+          yield apply(op, a, b);
+        }
         default -> apply(op, left.value(env), right.value(env));
       };
     }

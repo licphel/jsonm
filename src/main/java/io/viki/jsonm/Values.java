@@ -27,6 +27,7 @@ final class Values {
     return number;
   }
 
+  /** Rejects callable values that cannot be represented in an expanded JSON tree. */
   static void checkOutput(Object value) {
     if (value instanceof Macro) {
       throw new IllegalArgumentException("A macro cannot be a JSON result");
@@ -39,20 +40,30 @@ final class Values {
     }
   }
 
+  static boolean isOpaque(Object value) {
+    return !(value instanceof String || value instanceof Number || value instanceof Boolean
+        || value instanceof Map<?, ?> || value instanceof List<?> || value == JsonNull.INSTANCE);
+  }
+
   static Object copy(Object value) {
+    return copy(value, true);
+  }
+
+  /** Copies JSON containers and either retains or rejects opaque host values. */
+  static Object copy(Object value, boolean borrowHost) {
     if (value instanceof Macro) {
       return value;
     }
     if (value instanceof List<?> list) {
-      var result = new ArrayList<Object>(list.size());
+      var result = new ArrayList<>(list.size());
       for (Object item : list) {
-        result.add(copy(item));
+        result.add(copy(item, borrowHost));
       }
       return result;
     }
     if (value instanceof Map<?, ?> map) {
       var result = new LinkedHashMap<String, Object>();
-      map.forEach((key, item) -> result.put(Builtins.key(key), copy(item)));
+      map.forEach((key, item) -> result.put(Builtins.key(key), copy(item, borrowHost)));
       return result;
     }
     if (value instanceof String || value instanceof Boolean || value instanceof Integer
@@ -60,6 +71,7 @@ final class Values {
         || value == JsonNull.INSTANCE) {
       return value;
     }
+    if (borrowHost) return java.util.Objects.requireNonNull(value);
     throw new IllegalArgumentException("Unsupported JSON value " + value);
   }
 }

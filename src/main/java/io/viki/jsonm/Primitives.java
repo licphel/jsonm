@@ -75,6 +75,7 @@ final class Primitives {
     return TABLE.keySet();
   }
 
+  /** Creates the callable wrapper for a registered standard-library name. */
   static Macro reference(String name) {
     var primitive = TABLE.get(name);
     return new Macro(primitive.arity, (args, named) -> {

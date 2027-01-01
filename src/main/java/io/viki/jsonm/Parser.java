@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 /** Single-use parser. Branches compile to expressions independent of the source text. */
 final class Parser {
   private static final Pattern NAME = Pattern.compile("[a-zA-Z_]\\w*");
+  private static final Pattern SIMPLE_PATH = Pattern.compile("[a-zA-Z_]\\w*(?:[.]\\w+)*");
   private static final Pattern PATH = Pattern.compile("(?:[$][{]\\w+[}]|[a-zA-Z0-9_./:+-])+");
   private static final Pattern NUMBER = Pattern.compile("-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
   private static final Pattern ENV_NUMBER = Pattern.compile("(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?[fFdD]?");
@@ -406,8 +407,44 @@ final class Parser {
       Object literal = Values.literal(raw);
       return new Literal(literal);
     }
-    String template = raw;
-    return scope -> scope.interpolate(template);
+    return interpolated(raw);
+  }
+
+  /**
+   * Parses interpolation markers once and resolves their expressions in the caller's scope.
+   *
+   * @param value source text containing zero or more interpolation markers
+   * @return an expression that combines literal text and evaluated marker values
+   */
+  private Expression interpolated(String value) {
+    int marker = value.indexOf("${");
+    if (marker < 0) return new Literal(value);
+    var parts = new ArrayList<Expression>();
+    var parser = new Parser(value);
+    while (marker >= 0) {
+      if (marker > parser.pos) parts.add(new Literal(value.substring(parser.pos, marker)));
+      parser.pos = marker + 2;
+      var simple = SIMPLE_PATH.matcher(value).region(parser.pos, value.length());
+      if (simple.lookingAt() && simple.end() < value.length() && value.charAt(simple.end()) == '}') {
+        String name = simple.group();
+        parts.add(scope -> scope.lookup(name));
+        parser.pos = simple.end();
+      } else {
+        var expression = parser.expression(0).fold(Map.of());
+        parts.add(scope -> expression.value(new EnvExpression.Context(scope)));
+      }
+      parser.expect("}");
+      marker = value.indexOf("${", parser.pos);
+    }
+    if (parser.pos < value.length()) parts.add(new Literal(value.substring(parser.pos)));
+    return scope -> {
+      Object result = parts.get(0).eval(scope);
+      if (parts.size() == 1) return scope.singlePart(result);
+      for (int i = 1; i < parts.size(); i++) {
+        result = scope.merge(result, parts.get(i).eval(scope));
+      }
+      return result;
+    };
   }
 
   /**
@@ -503,7 +540,15 @@ final class Parser {
         break;
       }
     }
-    return declarations.wrap(scope -> {
+    return new ObjectBody(declarations, List.copyOf(fields));
+  }
+
+  /** Evaluates object fields in declaration scope and preserves source field order. */
+  record ObjectBody(Declarations declarations, List<Field> fields) implements Expression {
+    @Override public Object eval(Scope scope) {
+      if (!declarations.macros.isEmpty() || !declarations.hidden.isEmpty()) {
+        scope = scope.nested(declarations.macros, declarations.hidden);
+      }
       var result = new LinkedHashMap<String, Object>();
       boolean deferred = false;
       for (var field : fields) {
@@ -520,7 +565,7 @@ final class Parser {
         throw new DeferredInput();
       }
       return result;
-    });
+    }
   }
 
   /**
@@ -591,7 +636,13 @@ final class Parser {
     return result;
   }
 
-  /** Precedence climbing. Operators on the same level associate to the left. */
+  /**
+   * Parses the expression tail using left-associative operator precedence.
+   *
+   * @param minimum minimum precedence accepted by this recursive level
+   * @return the fully consumed expression at this level
+   * @throws IllegalArgumentException if an operator or conditional form is malformed
+   */
   private EnvExpression expression(int minimum) {
     return tail(postfix(operand()), minimum);
   }
@@ -777,7 +828,8 @@ final class Parser {
     if (quoted()) {
       String literal = string();
       if (!standalone && literal.contains("${")) {
-        return env -> env.documentScope().interpolate(literal);
+        var interpolated = interpolated(literal);
+        return env -> interpolated.eval(env.documentScope());
       }
       return new EnvExpression.Literal(literal);
     }
@@ -940,7 +992,9 @@ final class Parser {
     }
   }
 
-  private record Declarations(Map<String, Jsonm.Source> macros, Set<String> hidden) {
+  /** Local macro bindings and names hidden from enclosing declaration scopes. */
+  record Declarations(Map<String, Jsonm.Source> macros, Set<String> hidden) {
+    /** Wraps a body in the declaration scope belonging to its enclosing collection. */
     Expression wrap(Expression body) {
       if (macros.isEmpty() && hidden.isEmpty()) {
         return body;
@@ -949,7 +1003,9 @@ final class Parser {
     }
   }
 
-  private record Field(@Nullable String key, Expression value) {
+  /** One named field or object spread retained as an unevaluated expression. */
+  record Field(@Nullable String key, Expression value) {
+    /** Evaluates the field and merges its result into the destination object. */
     void write(Scope scope, Map<String, Object> output) {
       Object item = scope.rootFields() ? scope.field(value) : value.eval(scope);
       if (key == null) {
